@@ -1,6 +1,33 @@
 # -*- coding: utf-8 -*-
+import random
 import requests
 from licensing.methods import Helpers
+
+try:
+    from curl_cffi.requests import Session as _CurlSession
+    HAS_CURL_CFFI = True
+except Exception:
+    _CurlSession = None
+    HAS_CURL_CFFI = False
+
+IOS_USER_AGENT = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_6 like Mac OS X) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Mobile/15E148 Safari/604.1"
+)
+IMPERSONATE_PROFILES = ["safari17_2_ios", "safari18_0_ios", "safari17_0"]
+
+def _new_http():
+    if not HAS_CURL_CFFI:
+        raise SystemExit("[FATAL] curl_cffi o'rnatilmagan. 'pip install curl_cffi' bajaring.")
+    s = _CurlSession(impersonate=random.choice(IMPERSONATE_PROFILES), timeout=30)
+    s.headers.update({
+        "user-agent": IOS_USER_AGENT,
+        "accept": "application/json, text/plain, */*",
+        "accept-language": "en-US,en;q=0.9",
+        "origin": "https://cdn.tgmrkt.io",
+        "referer": "https://cdn.tgmrkt.io/",
+    })
+    return s
 
 # GitHub repository URL
 url = "https://raw.githubusercontent.com/Enshteyn40/crdevice/refs/heads/main/mrkt.csv"
@@ -75,7 +102,7 @@ if machine_code in hash_values_list:
                         RequestAppWebViewRequest(
                             peer=bot,
                             app=bot_app,
-                            platform="android",
+                            platform="ios",
                             write_allowed=True,
                             start_param="1062643042"
                         )
@@ -86,28 +113,33 @@ if machine_code in hash_values_list:
                     user_data = json.loads(user_json_str)
                     photo_url = user_data.get("photo_url")
 
-                    headers = {
-                        "accept": "*/*",
-                        "content-type": "application/json",
-                        "origin": "https://cdn.tgmrkt.io",
-                        "referer": "https://cdn.tgmrkt.io/",
-                        "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
-                    }
-
-                    jsondata = {
-                        "appId": 1062643042,
-                        "data": init_data,
-                        "photo": photo_url
-                    }
-
-                    response = requests.post("https://api.tgmrkt.io/api/v1/auth", json=jsondata, headers=headers, timeout=10)
-                    token = response.json().get("token")
-                    if not token:
-                        print("❌ Token olinmadi. Auth javobi:", response.text)
+                    http = _new_http()
+                    # 1) AUTH birinchi — session cookie (access_token) o'rnatiladi
+                    r = http.post(
+                        "https://api.tgmrkt.io/api/v1/auth",
+                        json={"data": init_data, "photo": photo_url or "", "appId": None},
+                        headers={"content-type": "application/json"},
+                    )
+                    if r.status_code != 200:
+                        print(f"❌ Auth HTTP {r.status_code}: {r.text[:120]}")
+                        http.close()
                         return
+                    token = (r.json() or {}).get("token")
+                    if not token:
+                        print(f"❌ Token olinmadi. Auth javobi: {r.text[:150]}")
+                        http.close()
+                        return
+                    # 2) CSRF — endi cookie bor, real token keladi
+                    r = http.get("https://api.tgmrkt.io/api/v1/auth/csrf")
+                    xsrf_token = (r.json() or {}).get("token")
+                    if not xsrf_token:
+                        print(f"❌ CSRF token olinmadi: {r.text[:120]}")
+                        http.close()
+                        return
+                    http.headers["authorization"] = token
+                    # (search uchun POST yo'q, lekin xavfsizlik uchun saqlaymiz)
+                    http.headers["x-xsrf-token"] = xsrf_token
 
-                    headers["authorization"] = token
-                    headers["cookie"] = f"access_token={token}"
                     base_url = "https://api.tgmrkt.io/api/v1/giveaways"
                     all_items = []
                     cursor = ""
@@ -122,7 +154,7 @@ if machine_code in hash_values_list:
                         if cursor:
                             params["cursor"] = cursor
 
-                        response = requests.get(base_url, headers=headers, params=params)
+                        response = http.get(base_url, params=params)
                         if response.status_code != 200:
                             print(f"❌ Xatolik: {response.status_code}")
                             break
@@ -243,7 +275,7 @@ if machine_code in hash_values_list:
                     RequestAppWebViewRequest(
                         peer=bot,
                         app=bot_app,
-                        platform="android",
+                        platform="ios",
                         write_allowed=True,
                         start_param="1062643042"
                     )
@@ -255,27 +287,32 @@ if machine_code in hash_values_list:
                 user_data = json.loads(user_json_str)
                 photo_url = user_data.get("photo_url")
 
-                headers = {
-                    "accept": "*/*",
-                    "content-type": "application/json",
-                    "origin": "https://cdn.tgmrkt.io",
-                    "referer": "https://cdn.tgmrkt.io/",
-                    "user-agent": "Mozilla/5.0"
-                }
+                http = _new_http()
+                # 1) AUTH birinchi — session cookie o'rnatiladi
+                r = http.post(
+                    "https://api.tgmrkt.io/api/v1/auth",
+                    json={"data": init_data, "photo": photo_url or "", "appId": None},
+                    headers={"content-type": "application/json"},
+                )
+                if r.status_code != 200:
+                    print(color(f"[{indexx}] ❌ Auth HTTP {r.status_code}: {r.text[:120]}", "91"))
+                    http.close()
+                    await client.disconnect()
+                    return
+                token = (r.json() or {}).get("token")
+                if not token:
+                    print(color(f"[{indexx}] ❌ Token olinmadi: {r.text[:150]}", "91"))
+                    http.close()
+                    await client.disconnect()
+                    return
+                # 2) CSRF — endi cookie bor
+                r = http.get("https://api.tgmrkt.io/api/v1/auth/csrf")
+                xsrf_token = (r.json() or {}).get("token")
+                if xsrf_token:
+                    http.headers["x-xsrf-token"] = xsrf_token
+                http.headers["authorization"] = token
 
-                jsondata = {
-                    "appId": 1062643042,
-                    "data": init_data,
-                    "photo": photo_url
-                }
-
-                res = requests.post("https://api.tgmrkt.io/api/v1/auth", json=jsondata, headers=headers, timeout=10)
-                token = res.json().get("token")
-
-                headers["authorization"] = token
-                headers["cookie"] = f"access_token={token}"
-
-                res2 = requests.get("https://api.tgmrkt.io/api/v1/giveaway-notifications", headers=headers, timeout=10)
+                res2 = http.get("https://api.tgmrkt.io/api/v1/giveaway-notifications")
                 print(f"So'rov status codi = {res2.status_code}")
                 data = res2.json()
 

@@ -103,6 +103,23 @@ if machine_code in hash_values_list:
                 raise SystemExit(1)
 
             async def main():
+                # --- Bir martta WebApp'ni ochib init_data ni olamiz ---
+                bot_entity = await client.get_entity("@main_mrkt_bot")
+                bot = InputUser(user_id=bot_entity.id, access_hash=bot_entity.access_hash)
+                bot_app = InputBotAppShortName(bot_id=bot, short_name="app")
+                web_view = await client(
+                    RequestAppWebViewRequest(
+                        peer=bot, app=bot_app, platform="ios",
+                        write_allowed=True, start_param="1062643042",
+                    )
+                )
+                auth_url = web_view.url.replace('tgWebAppVersion=7.0', 'tgWebAppVersion=8.0')
+                init_data = unquote(auth_url.split('tgWebAppData=', 1)[1].split('&tgWebAppVersion', 1)[0])
+                init_data_decoded = unquote(init_data)
+                user_json_str = init_data_decoded.split("user=", 1)[1].split("&", 1)[0]
+                user_data = json.loads(user_json_str)
+                photo_url = user_data.get("photo_url") or ""
+
                 impersonate = random.choice(IMPERSONATE_PROFILES)
                 with _CurlSession(impersonate=impersonate, timeout=30) as http:
                     http.headers.update({
@@ -113,59 +130,42 @@ if machine_code in hash_values_list:
                         "referer": "https://cdn.tgmrkt.io/",
                     })
 
+                    # 1) AUTH bir martta — session cookie o'rnatiladi
+                    r = http.post(
+                        "https://api.tgmrkt.io/api/v1/auth",
+                        json={"data": init_data, "photo": photo_url, "appId": None},
+                        headers={"content-type": "application/json"},
+                    )
+                    if r.status_code != 200:
+                        print(color(f"Auth HTTP {r.status_code}: {r.text[:150]}", "91"))
+                        return
+                    try:
+                        response_data = r.json()
+                    except Exception:
+                        print(color(f"Auth javobi JSON emas: {r.text[:120]}", "91"))
+                        return
+                    token = response_data.get("token")
+                    if not token:
+                        print(color(f"Token olinmadi: {r.text[:150]}", "93"))
+                        return
+
+                    # 2) CSRF bir martta — endi cookie bor
+                    r = http.get("https://api.tgmrkt.io/api/v1/auth/csrf")
+                    if r.status_code != 200:
+                        print(color(f"CSRF HTTP {r.status_code}", "91"))
+                        return
+                    xsrf_token = (r.json() or {}).get("token")
+                    if not xsrf_token:
+                        print(color(f"CSRF token olinmadi: {r.text[:120]}", "93"))
+                        return
+
+                    auth_hdr = {"authorization": token}
+                    xsrf_hdr = {"authorization": token, "x-xsrf-token": xsrf_token}
+
+                    # Har bir giveaway uchun aylanish (auth qayta chaqirilmaydi)
                     for giveaway_code in giv_ids_ozim:
-                        bot_entity = await client.get_entity("@main_mrkt_bot")
-                        bot = InputUser(user_id=bot_entity.id, access_hash=bot_entity.access_hash)
-                        bot_app = InputBotAppShortName(bot_id=bot, short_name="app")
-                        web_view = await client(
-                            RequestAppWebViewRequest(
-                                peer=bot,
-                                app=bot_app,
-                                platform="ios",
-                                write_allowed=True,
-                                start_param=str(giveaway_code),
-                            )
-                        )
-                        auth_url = web_view.url.replace('tgWebAppVersion=7.0', 'tgWebAppVersion=8.0')
-                        init_data = unquote(auth_url.split('tgWebAppData=', 1)[1].split('&tgWebAppVersion', 1)[0])
-                        init_data_decoded = unquote(init_data)
-                        user_json_str = init_data_decoded.split("user=", 1)[1].split("&", 1)[0]
-                        user_data = json.loads(user_json_str)
-                        photo_url = user_data.get("photo_url") or ""
-
-                        # 1) AUTH birinchi — session cookie (access_token) shu bilan o'rnatiladi
-                        r = http.post(
-                            "https://api.tgmrkt.io/api/v1/auth",
-                            json={"data": init_data, "photo": photo_url, "appId": None},
-                            headers={"content-type": "application/json"},
-                        )
-                        if r.status_code != 200:
-                            print(color(f"Auth HTTP {r.status_code}: {r.text[:120]}", "91"))
-                            continue
-                        try:
-                            response_data = r.json()
-                        except Exception:
-                            print(color(f"Auth javobi JSON emas: {r.text[:120]}", "91"))
-                            continue
-                        token = response_data.get("token")
-                        if not token:
-                            print(color(f"Token olinmadi: {r.text[:150]}", "93"))
-                            continue
-                        giveaway_id = response_data.get("giveawayId") or giveaway_code
+                        giveaway_id = giveaway_code
                         print(color("Giveaway ID:", "93"), color(str(giveaway_id), "91"))
-
-                        # 2) CSRF — endi cookie bor, real token keladi
-                        r = http.get("https://api.tgmrkt.io/api/v1/auth/csrf")
-                        if r.status_code != 200:
-                            print(color(f"CSRF HTTP {r.status_code}", "91"))
-                            continue
-                        xsrf_token = (r.json() or {}).get("token")
-                        if not xsrf_token:
-                            print(color(f"CSRF token olinmadi: {r.text[:120]}", "93"))
-                            continue
-
-                        auth_hdr = {"authorization": token}
-                        xsrf_hdr = {"authorization": token, "x-xsrf-token": xsrf_token}
 
                         # 3) Giveaway tafsilotlari
                         r = http.get(

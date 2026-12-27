@@ -111,13 +111,25 @@ async def process_account(phone, index):
                     "content-type": "application/json",
                     "origin": "https://cdn.tgmrkt.io",
                     "referer": "https://cdn.tgmrkt.io/",
-                    "user-agent": "Mozilla/5.0"
+                    "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0"
                 }
+
+                # CSRF tokenni olish (yangi flow — XSRF header majburiy)
+                csrf_res = requests.get(
+                    "https://api.tgmrkt.io/api/v1/auth/csrf",
+                    headers=headers, timeout=15
+                )
+                csrf_res.raise_for_status()
+                xsrf_token = csrf_res.json().get("token")
+                if not xsrf_token:
+                    print(colored("CSRF token olinmadi. SKIP.", "yellow"))
+                    continue
+                headers["x-xsrf-token"] = xsrf_token
 
                 # Auth
                 auth_res = requests.post(
                     url="https://api.tgmrkt.io/api/v1/auth",
-                    json={"appId": 1062643042, "data": init_data, "photo": photo_url},
+                    json={"data": init_data, "photo": photo_url, "appId": None},
                     headers=headers, timeout=15
                 )
                 auth_res.raise_for_status()

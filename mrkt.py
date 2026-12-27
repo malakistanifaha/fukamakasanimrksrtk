@@ -115,26 +115,36 @@ if machine_code in hash_values_list:
                         "content-type": "application/json",
                         "origin": "https://cdn.tgmrkt.io",
                         "referer": "https://cdn.tgmrkt.io/",
-                        "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36 Edg/136.0.0.0"
+                        "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0"
                     }
-                    
+
+                    # CSRF tokenni olish (yangi flow — XSRF header majburiy)
+                    csrf_res = requests.get("https://api.tgmrkt.io/api/v1/auth/csrf", headers=headers, timeout=10)
+                    xsrf_token = csrf_res.json().get("token")
+                    if not xsrf_token:
+                        print(color("CSRF token olinmadi, bu akkauntni o'tkazib yuboraman", "91"))
+                        continue
+                    headers["x-xsrf-token"] = xsrf_token
+
                     jsondata = {
                         "data": init_data,
-                        "photo": photo_url
+                        "photo": photo_url,
+                        "appId": None
                     }
-                    
+
                     response = requests.post(url="https://api.tgmrkt.io/api/v1/auth", json=jsondata, headers=headers, timeout=10)
                     response_data = response.json()
                     token = response_data.get("token")
                     giveaway_id = response_data.get("giveawayId")
                     print(color("Giveaway ID:", "93"), color(giveaway_id, "91"))  # sariq va qizil
-                    
+
                     headers = {
                         "authorization": token,
                         "cookie": f"access_token={token}",
                         "origin": "https://cdn.tgmrkt.io",
                         "referer": "https://cdn.tgmrkt.io/",
-                        "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36 Edg/136.0.0.0"
+                        "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0",
+                        "x-xsrf-token": xsrf_token
                     }
                     response = requests.get(url=f"https://api.tgmrkt.io/api/v1/giveaways/{giveaway_id}", headers=headers, timeout=10)
                     data = json.loads(response.text)

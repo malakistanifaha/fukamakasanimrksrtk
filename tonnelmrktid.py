@@ -108,7 +108,21 @@ async def process_account(phone, index):
             await client.disconnect()
             return
 
-        # Bir akkaunt uchun bitta HTTP session — cookie saqlanadi
+        # --- Bir martta auth: WebApp'ni ochib init_data ni olib, token + csrf saqlaymiz ---
+        bot_entity = await client.get_entity("@main_mrkt_bot")
+        bot = InputUser(user_id=bot_entity.id, access_hash=bot_entity.access_hash)
+        bot_app = InputBotAppShortName(bot_id=bot, short_name="app")
+
+        web_view = await client(RequestAppWebViewRequest(
+            peer=bot, app=bot_app, platform="ios",
+            write_allowed=True, start_param="1062643042"
+        ))
+        auth_url = web_view.url.replace('tgWebAppVersion=7.0', 'tgWebAppVersion=8.0')
+        init_data = unquote(auth_url.split('tgWebAppData=')[1].split('&tgWebAppVersion')[0])
+        user_json_str = unquote(init_data).split("user=")[1].split("&")[0]
+        user_data = json.loads(user_json_str)
+        photo_url = user_data.get("photo_url") or ""
+
         impersonate = random.choice(IMPERSONATE_PROFILES)
         async with _CurlAsyncSession(impersonate=impersonate, timeout=30) as http:
             http.headers.update({
@@ -119,57 +133,46 @@ async def process_account(phone, index):
                 "referer": "https://cdn.tgmrkt.io/",
             })
 
-            # Har bir giveaway uchun aylanish
+            # 1) AUTH bir marta — session cookie (access_token) o'rnatiladi
+            r = await http.post(
+                "https://api.tgmrkt.io/api/v1/auth",
+                json={"data": init_data, "photo": photo_url, "appId": None},
+                headers={"content-type": "application/json"},
+            )
+            if r.status_code != 200:
+                print(colored(f"[{index}] Auth HTTP {r.status_code}: {r.text[:150]}", "red"))
+                await client.disconnect()
+                return
+            try:
+                auth_json = r.json()
+            except Exception:
+                print(colored(f"[{index}] Auth javobi JSON emas: {r.text[:120]}", "red"))
+                await client.disconnect()
+                return
+            token = auth_json.get("token")
+            if not token:
+                print(colored(f"[{index}] Token olinmadi: {r.text[:150]}", "yellow"))
+                await client.disconnect()
+                return
+
+            # 2) CSRF bir marta — endi cookie bor, real token keladi
+            r = await http.get("https://api.tgmrkt.io/api/v1/auth/csrf")
+            if r.status_code != 200:
+                print(colored(f"[{index}] CSRF HTTP {r.status_code}", "red"))
+                await client.disconnect()
+                return
+            xsrf_token = (r.json() or {}).get("token")
+            if not xsrf_token:
+                print(colored(f"[{index}] CSRF token olinmadi: {r.text[:120]}", "yellow"))
+                await client.disconnect()
+                return
+
+            auth_hdr = {"authorization": token}
+            xsrf_hdr = {"authorization": token, "x-xsrf-token": xsrf_token}
+
+            # Har bir giveaway uchun aylanish (auth qayta chaqirilmaydi)
             for giveaway_code in giv_ids_ozim:
                 try:
-                    # Bot entity-ni bir marta olib ishlatamiz
-                    bot_entity = await client.get_entity("@main_mrkt_bot")
-                    bot = InputUser(user_id=bot_entity.id, access_hash=bot_entity.access_hash)
-                    bot_app = InputBotAppShortName(bot_id=bot, short_name="app")
-
-                    web_view = await client(RequestAppWebViewRequest(
-                        peer=bot, app=bot_app, platform="ios",
-                        write_allowed=True, start_param=str(giveaway_code)
-                    ))
-
-                    auth_url = web_view.url.replace('tgWebAppVersion=7.0', 'tgWebAppVersion=8.0')
-                    init_data = unquote(auth_url.split('tgWebAppData=')[1].split('&tgWebAppVersion')[0])
-                    user_json_str = unquote(init_data).split("user=")[1].split("&")[0]
-                    user_data = json.loads(user_json_str)
-                    photo_url = user_data.get("photo_url") or ""
-
-                    # 1) AUTH birinchi — session cookie (access_token) shu bilan o'rnatiladi
-                    auth_body = {"data": init_data, "photo": photo_url, "appId": None}
-                    r = await http.post(
-                        "https://api.tgmrkt.io/api/v1/auth",
-                        json=auth_body,
-                        headers={"content-type": "application/json"},
-                    )
-                    if r.status_code != 200:
-                        print(colored(f"Auth HTTP {r.status_code}: {r.text[:120]}", "red"))
-                        continue
-                    try:
-                        auth_json = r.json()
-                    except Exception:
-                        print(colored(f"Auth javobi JSON emas: {r.text[:120]}", "red"))
-                        continue
-                    token = auth_json.get("token")
-                    if not token:
-                        print(colored(f"Token olinmadi: {r.text[:150]}", "yellow"))
-                        continue
-
-                    # 2) CSRF — endi cookie bor, real token keladi
-                    r = await http.get("https://api.tgmrkt.io/api/v1/auth/csrf")
-                    if r.status_code != 200:
-                        print(colored(f"CSRF HTTP {r.status_code}", "red"))
-                        continue
-                    xsrf_token = (r.json() or {}).get("token")
-                    if not xsrf_token:
-                        print(colored(f"CSRF token olinmadi: {r.text[:120]}", "yellow"))
-                        continue
-
-                    auth_hdr = {"authorization": token}
-                    xsrf_hdr = {"authorization": token, "x-xsrf-token": xsrf_token}
                     giveaway_id = giveaway_code
 
                     # 3) Mening holatim
@@ -180,7 +183,7 @@ async def process_account(phone, index):
                     try:
                         data = r.json()
                     except Exception:
-                        print(colored(f"Giveaway ma'lumotini olishda xatolik: {r.text[:120]}", "red"))
+                        print(colored(f"[{giveaway_id}] ma'lumot olishda xatolik: {r.text[:120]}", "red"))
                         continue
                     my_tickets_count = data.get("myTicketsCount") or 0
                     if my_tickets_count > 0:
@@ -234,7 +237,7 @@ async def process_account(phone, index):
                         ))
 
                 except Exception as e:
-                    print(colored(f"Giveaway xatosi: {e}", "red"))
+                    print(colored(f"[{giveaway_code}] Giveaway xatosi: {e}", "red"))
 
         await client.disconnect()
 

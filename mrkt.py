@@ -31,6 +31,7 @@ if machine_code in hash_values_list:
     import csv
     from telethon import types, utils, errors
     import time
+    import random
     from urllib.parse import unquote
     from telethon.sync import TelegramClient
     from telethon.tl.functions.account import UpdateStatusRequest
@@ -39,6 +40,17 @@ if machine_code in hash_values_list:
     from telethon.tl.types import InputBotAppShortName
     import requests
     import os
+    try:
+        from curl_cffi.requests import Session as _CurlSession
+        HAS_CURL_CFFI = True
+    except Exception:
+        _CurlSession = None
+        HAS_CURL_CFFI = False
+    IOS_USER_AGENT = (
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_6 like Mac OS X) "
+        "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Mobile/15E148 Safari/604.1"
+    )
+    IMPERSONATE_PROFILES = ["safari17_2_ios", "safari18_0_ios", "safari17_0"]
     print(color("Oxirgi kod yanilangan vaqti 26.04.2026 01:11 AM", "95"))  # magenta
     def ensure_path_and_file(path, filename):
         if not os.path.exists(path):
@@ -86,124 +98,141 @@ if machine_code in hash_values_list:
             client.start(phone)
             client(UpdateStatusRequest(offline=False))
             print(color(f'Index : {indexx}', "96"))  # cyan
-            async def main(): 
-                for giveaway_code in giv_ids_ozim:
-                    bot_entity = await client.get_entity("@main_mrkt_bot")
-                    bot = InputUser(user_id=bot_entity.id, access_hash=bot_entity.access_hash)
-                    bot_app = InputBotAppShortName(bot_id=bot, short_name="app")
-                    web_view = await client(
-                        RequestAppWebViewRequest(
-                            peer=bot,
-                            app=bot_app,
-                            platform="android",
-                            write_allowed=True,
-                            start_param=giveaway_code
+            if not HAS_CURL_CFFI:
+                print(color("[FATAL] `curl_cffi` o'rnatilmagan. 'pip install curl_cffi' bajaring.", "91"))
+                raise SystemExit(1)
+
+            async def main():
+                impersonate = random.choice(IMPERSONATE_PROFILES)
+                with _CurlSession(impersonate=impersonate, timeout=30) as http:
+                    http.headers.update({
+                        "user-agent": IOS_USER_AGENT,
+                        "accept": "application/json, text/plain, */*",
+                        "accept-language": "en-US,en;q=0.9",
+                        "origin": "https://cdn.tgmrkt.io",
+                        "referer": "https://cdn.tgmrkt.io/",
+                    })
+
+                    for giveaway_code in giv_ids_ozim:
+                        bot_entity = await client.get_entity("@main_mrkt_bot")
+                        bot = InputUser(user_id=bot_entity.id, access_hash=bot_entity.access_hash)
+                        bot_app = InputBotAppShortName(bot_id=bot, short_name="app")
+                        web_view = await client(
+                            RequestAppWebViewRequest(
+                                peer=bot,
+                                app=bot_app,
+                                platform="ios",
+                                write_allowed=True,
+                                start_param=str(giveaway_code),
+                            )
                         )
-                    )
-                    auth_url = web_view.url.replace('tgWebAppVersion=7.0', 'tgWebAppVersion=8.0')
-                    init_data = unquote(auth_url.split('tgWebAppData=', 1)[1].split('&tgWebAppVersion', 1)[0])
-                    
-                    init_data_decoded = unquote(init_data)
+                        auth_url = web_view.url.replace('tgWebAppVersion=7.0', 'tgWebAppVersion=8.0')
+                        init_data = unquote(auth_url.split('tgWebAppData=', 1)[1].split('&tgWebAppVersion', 1)[0])
+                        init_data_decoded = unquote(init_data)
+                        user_json_str = init_data_decoded.split("user=", 1)[1].split("&", 1)[0]
+                        user_data = json.loads(user_json_str)
+                        photo_url = user_data.get("photo_url") or ""
 
-                    user_json_str = init_data_decoded.split("user=", 1)[1].split("&", 1)[0]
+                        # 1) AUTH birinchi — session cookie (access_token) shu bilan o'rnatiladi
+                        r = http.post(
+                            "https://api.tgmrkt.io/api/v1/auth",
+                            json={"data": init_data, "photo": photo_url, "appId": None},
+                            headers={"content-type": "application/json"},
+                        )
+                        if r.status_code != 200:
+                            print(color(f"Auth HTTP {r.status_code}: {r.text[:120]}", "91"))
+                            continue
+                        try:
+                            response_data = r.json()
+                        except Exception:
+                            print(color(f"Auth javobi JSON emas: {r.text[:120]}", "91"))
+                            continue
+                        token = response_data.get("token")
+                        if not token:
+                            print(color(f"Token olinmadi: {r.text[:150]}", "93"))
+                            continue
+                        giveaway_id = response_data.get("giveawayId") or giveaway_code
+                        print(color("Giveaway ID:", "93"), color(str(giveaway_id), "91"))
 
-                    user_data = json.loads(user_json_str)
-                    photo_url = user_data.get("photo_url")
+                        # 2) CSRF — endi cookie bor, real token keladi
+                        r = http.get("https://api.tgmrkt.io/api/v1/auth/csrf")
+                        if r.status_code != 200:
+                            print(color(f"CSRF HTTP {r.status_code}", "91"))
+                            continue
+                        xsrf_token = (r.json() or {}).get("token")
+                        if not xsrf_token:
+                            print(color(f"CSRF token olinmadi: {r.text[:120]}", "93"))
+                            continue
 
-                    
-                    headers = {
-                        "content-type": "application/json",
-                        "origin": "https://cdn.tgmrkt.io",
-                        "referer": "https://cdn.tgmrkt.io/",
-                        "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0"
-                    }
+                        auth_hdr = {"authorization": token}
+                        xsrf_hdr = {"authorization": token, "x-xsrf-token": xsrf_token}
 
-                    # CSRF tokenni olish (yangi flow — XSRF header majburiy)
-                    csrf_res = requests.get("https://api.tgmrkt.io/api/v1/auth/csrf", headers=headers, timeout=10)
-                    xsrf_token = csrf_res.json().get("token")
-                    if not xsrf_token:
-                        print(color("CSRF token olinmadi, bu akkauntni o'tkazib yuboraman", "91"))
-                        continue
-                    headers["x-xsrf-token"] = xsrf_token
+                        # 3) Giveaway tafsilotlari
+                        r = http.get(
+                            f"https://api.tgmrkt.io/api/v1/giveaways/{giveaway_id}",
+                            headers=auth_hdr,
+                        )
+                        try:
+                            data = r.json()
+                        except Exception:
+                            print(color(f"Giveaway ma'lumotini olishda xatolik: {r.text[:120]}", "91"))
+                            continue
+                        gift_names = [gift['name'] for gift in data.get("gifts", [])]
+                        participants_count = data.get("participantsCount")
+                        my_tickets_count = data.get("myTicketsCount") or 0
+                        print(f"\033[97m O'YNALAYOTGAN GIFT NOMLARI:\033[0m")
+                        for name in gift_names:
+                            print(f"\033[97m- {name}\033[0m")
+                        print(f"\033[97m Ishtirokchilar soni: {participants_count}\033[0m")
+                        print(f"\033[97m Mening chiptalarim soni: {my_tickets_count}\033[0m")
 
-                    jsondata = {
-                        "data": init_data,
-                        "photo": photo_url,
-                        "appId": None
-                    }
+                        if my_tickets_count > 0:
+                            print(color("GIVEAWAYGA OLDIN QATNASHAN EKAN", "92"))
+                            continue
 
-                    response = requests.post(url="https://api.tgmrkt.io/api/v1/auth", json=jsondata, headers=headers, timeout=10)
-                    response_data = response.json()
-                    token = response_data.get("token")
-                    giveaway_id = response_data.get("giveawayId")
-                    print(color("Giveaway ID:", "93"), color(giveaway_id, "91"))  # sariq va qizil
+                        print(color("GIVEAWAYA QO'SHILISHNI BOSHLADIM", "95"))
 
-                    headers = {
-                        "authorization": token,
-                        "cookie": f"access_token={token}",
-                        "origin": "https://cdn.tgmrkt.io",
-                        "referer": "https://cdn.tgmrkt.io/",
-                        "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0",
-                        "x-xsrf-token": xsrf_token
-                    }
-                    response = requests.get(url=f"https://api.tgmrkt.io/api/v1/giveaways/{giveaway_id}", headers=headers, timeout=10)
-                    data = json.loads(response.text)
-                    gift_names = [gift['name'] for gift in data.get("gifts", [])]
-                    participants_count = data.get("participantsCount")
-                    my_tickets_count = data.get("myTicketsCount")
-                    print(f"\033[97m O'YNALAYOTGAN GIFT NOMLARI:\033[0m")
-                    for name in gift_names:
-                        print(f"\033[97m- {name}\033[0m")
-                    print(f"\033[97m Ishtirokchilar soni: {participants_count}\033[0m")
-                    print(f"\033[97m Mening chiptalarim soni: {my_tickets_count}\033[0m")
-
-                    
-                    if my_tickets_count > 0:
-                        print(color("GIVEAWAYGA OLDIN QATNASHAN EKAN", "92"))  # yashil
-                    else:
-                        print(color("GIVEAWAYA QO'SHILISHNI BOSHLADIM", "95"))  # magenta
-                        
-                        
-                        premium_channels = []
-                        
-                        
-                        response = requests.get(url=f"https://api.tgmrkt.io/api/v1/giveaways/check-validations/{giveaway_id}", headers=headers, timeout=10)
-                        data = response.json()
-                        validations = data.get("channelValidations", [])
-                        for item in validations:
-                            channel = item.get("channel")
-                            if channel:
-                                premium_channels.append(channel)
+                        # 4) Validations — kanallarga a'zo bo'lish va tasdiqlash
+                        r = http.get(
+                            f"https://api.tgmrkt.io/api/v1/giveaways/check-validations/{giveaway_id}",
+                            headers=auth_hdr,
+                        )
+                        validations = (r.json() or {}).get("channelValidations", []) or []
+                        premium_channels = [v["channel"] for v in validations if v.get("channel")]
                         for ochiq_link in premium_channels:
                             try:
-                                await client(JoinChannelRequest(ochiq_link)) 
-                                print(color(f"Kanalga a'zo bo'ldi {ochiq_link}", "92"))  # yashil
+                                await client(JoinChannelRequest(ochiq_link))
+                                print(color(f"Kanalga a'zo bo'ldi {ochiq_link}", "92"))
                             except Exception as e:
-                                print(color(f"Kanalga qo'shilishda xatolik {ochiq_link}: {e}", "91"))  # qizil
+                                print(color(f"Kanalga qo'shilishda xatolik {ochiq_link}: {e}", "91"))
                         for channel in premium_channels:
-                            params = {
-                                "channel": channel,
-                                "type": "ChannelMember"
-                            }
-                            response = requests.post(
-                                url=f"https://api.tgmrkt.io/api/v1/giveaways/start-validation/{giveaway_id}",
-                                params=params,
-                                headers=headers,
-                                timeout=10
+                            http.post(
+                                f"https://api.tgmrkt.io/api/v1/giveaways/start-validation/{giveaway_id}",
+                                params={"channel": channel, "type": "ChannelMember"},
+                                headers=xsrf_hdr,
                             )
-                        response = requests.post(url=f"https://api.tgmrkt.io/api/v1/giveaways/start-validation/{giveaway_id}", params=params, headers=headers, timeout=10)
-                        params = {
-                            "count": 1
-                        }
-                        response = requests.post(url=f"https://api.tgmrkt.io/api/v1/giveaways/buy-tickets/{giveaway_id}", params=params, headers=headers, timeout=10)
+
+                        # 5) Bilet sotib olish
+                        r = http.post(
+                            f"https://api.tgmrkt.io/api/v1/giveaways/buy-tickets/{giveaway_id}",
+                            params={"count": 1},
+                            headers=xsrf_hdr,
+                        )
                         try:
-                            data = response.json()
+                            data = r.json()
                             if isinstance(data, list) and data:
-                                print(color("GIVEAWAYGA MUVAFFAQIYATLI QATNASHDI", "92"))  # yashil
+                                print(color("GIVEAWAYGA MUVAFFAQIYATLI QATNASHDI", "92"))
                             else:
-                                print(color("GIVEAWAYA OLDIN QATNASHGAN QATNASHMAGAN BOSA XORAMI KANALI BAN BERAYABDI", "93")) 
-                        except Exception as e:
-                            print(color("Pizdes sorob yubotishda xatolik", "91"))  # qizil
+                                print(color(
+                                    f"QATNASHOLMADI (HTTP {r.status_code}): {r.text[:150]}",
+                                    "93",
+                                ))
+                        except Exception:
+                            print(color(
+                                f"buy-tickets javobi noxush (HTTP {r.status_code}): {r.text[:150]}",
+                                "91",
+                            ))
+
             with client:
                 client.loop.run_until_complete(main())
         except Exception as e:
